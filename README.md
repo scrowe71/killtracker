@@ -7,11 +7,12 @@ Hourly NPC, ship and pod kill numbers for **every system in EVE**, at https://ki
 - **Least used:** pick any alliance that holds sovereignty plus a true-sec limit, and see the systems it holds with the fewest NPC kills, which makes it easy to find quiet ratting spots.
 - **Pinned:** log in with EVE and pin systems, with notes. Pins are stored on the server, so they follow your character to any device.
 - **Data & export:** CSV downloads, hourly (24 or 72 hours) or daily (30 days or all time).
+- **Threat arrays:** every table shows the **Major** and **Minor Threat Detection Array** level (1–3, or — for none) next to Sec. These come from the published *GSF Upgrades* Google Sheet and refresh hourly; systems not in the sheet are left blank.
 - **Filters** apply to every tab: region, sovereignty (all space / held by an alliance / not held by it / no player sov) and true-sec band (high, low, null, wormholes).
 
 ## How it works
 - One **Cloudflare Worker** serves the pages in `public/` and a small API.
-- A **schedule** (every 15 minutes) reads ESI `/universe/system_kills/`. Each new hour is stored once, keyed by ESI's `Last-Modified` time. Sovereignty is refreshed every 6 hours.
+- A **schedule** (every 15 minutes) reads ESI `/universe/system_kills/`. Each new hour is stored once, keyed by ESI's `Last-Modified` time. Sovereignty is refreshed every 6 hours, and the threat-array upgrades sheet every hour (all tabs, read as CSV). To use a different published sheet, set `UPGRADES_SHEET` in `wrangler.toml` to the id after `/spreadsheets/d/e/` in its link; it needs columns `solarSystemName` and `upgrades`.
 - **D1 database:** one row per hour (kept 90 days) and one row per day (kept forever), each holding every system's numbers. That's only a few writes per hour, well inside Cloudflare's free limits. Tables are created automatically.
 - **Login** uses EVE SSO with PKCE, so **there is no client secret** to store. It only proves which character you are, and asks for no ESI scopes.
 - `public/data/systems.json` (8,490 systems with region and true-sec) is built from ESI by `tools/gen_systems.py`.

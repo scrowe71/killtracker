@@ -5,6 +5,10 @@ const ESI = 'https://esi.evetech.net/latest';
 const UA = 'EVE Kill Tracker (https://killtracker.crankyape.space)';
 export const RETENTION_DAYS = 90;           // hourly rows kept this long; daily rows kept forever
 const SOV_EVERY_MS = 6 * 3600e3;
+const UPGRADES_EVERY_MS = 3600e3;
+// Published Google Sheet listing sovereignty hub upgrades per system (one tab per region).
+// Override with UPGRADES_SHEET in wrangler.toml: the long id after /spreadsheets/d/e/ in the published link.
+const DEFAULT_UPGRADES_SHEET = '2PACX-1vSRfVWd5i9zrCo1mxeyPfshLTEOkqm-JX-D6jqjOUIPJp5ovDO5NCCiVMjOy7oK5ftr8IqlUIpPY4Q_';
 
 async function esi(path, init = {}, fetchImpl = fetch) {
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -94,9 +98,71 @@ export async function pollSov(env, fetchImpl = fetch, { force = false } = {}) {
   return `sov: ${Object.keys(systems).length} systems, ${list.length} alliances`;
 }
 
+/** Minimal CSV parser (handles quoted fields with commas, quotes and newlines). */
+export function parseCsv(text) {
+  const rows = []; let row = [], f = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; }
+      else f += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(f); f = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(f); rows.push(row); row = []; f = '';
+    } else f += c;
+  }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  return rows;
+}
+
+/** Major / Minor Threat Detection Array levels per system name, from the published upgrades sheet. */
+export function upgradesFromCsv(text, into = {}) {
+  const rows = parseCsv(text);
+  const head = (rows.shift() || []).map(h => h.trim().toLowerCase());
+  const iName = head.indexOf('solarsystemname'), iUp = head.indexOf('upgrades');
+  if (iName < 0 || iUp < 0) return into;
+  for (const r of rows) {
+    const name = (r[iName] || '').trim();
+    if (!name) continue;
+    const up = r[iUp] || '';
+    const major = Number(up.match(/Major Threat Detection Array (\d)/i)?.[1] || 0);
+    const minor = Number(up.match(/Minor Threat Detection Array (\d)/i)?.[1] || 0);
+    const old = into[name] || [0, 0];
+    into[name] = [Math.max(old[0], major), Math.max(old[1], minor)];
+  }
+  return into;
+}
+
+export async function pollUpgrades(env, fetchImpl = fetch, { force = false } = {}) {
+  const db = env.DB;
+  await ensureSchema(db);
+  const last = Number(await getMeta(db, 'upgrades_updated') || 0);
+  if (!force && Date.now() - last < UPGRADES_EVERY_MS) return 'upgrades fresh';
+  const base = `https://docs.google.com/spreadsheets/d/e/${env.UPGRADES_SHEET || DEFAULT_UPGRADES_SHEET}`;
+  const page = await fetchImpl(`${base}/pubhtml`, { headers: { 'User-Agent': UA } });
+  if (!page.ok) throw new Error(`sheet ${page.status}`);
+  const gids = [...new Set([...(await page.text()).matchAll(/gid=(\d+)/g)].map(m => m[1]))].slice(0, 30);
+  if (!gids.length) gids.push('0');
+  const systems = {};
+  for (const gid of gids) {
+    const r = await fetchImpl(`${base}/pub?output=csv&gid=${gid}`, { headers: { 'User-Agent': UA } });
+    if (!r.ok) throw new Error(`sheet tab ${gid}: ${r.status}`);
+    upgradesFromCsv(await r.text(), systems);
+  }
+  if (!Object.keys(systems).length) throw new Error('sheet had no systems');
+  const now = Date.now();
+  await db.batch([
+    setMeta(db, 'upgrades', JSON.stringify({ updated: now, systems })),
+    setMeta(db, 'upgrades_updated', now),
+  ]);
+  return `upgrades: ${Object.keys(systems).length} systems from ${gids.length} tabs`;
+}
+
 export async function scheduled(env, fetchImpl = fetch) {
   const out = [];
-  for (const job of [pollKills, pollSov]) {
+  for (const job of [pollKills, pollSov, pollUpgrades]) {
     try { out.push(await job(env, fetchImpl)); }
     catch (e) { out.push(`${job.name} failed: ${e.message}`); console.error(job.name, e); }
   }

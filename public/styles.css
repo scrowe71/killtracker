@@ -406,3 +406,9 @@ input.note { width: 100%; min-width: 160px; font-size: 13px; padding: 4px 6px; }
   aside .field { margin-bottom: 8px; }
   #fReset { justify-self: start; margin-bottom: 10px; }
 }
+
+/* Threat Detection Array level badges (Major / Minor columns) */
+.tda { display: inline-block; min-width: 20px; padding: 1px 6px; border-radius: 4px; font-weight: 700; font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+.tda.l1 { background: #2a2f22; color: #c9b25a; }
+.tda.l2 { background: #3a2c16; color: #e8a33d; }
+.tda.l3 { background: #44201c; color: #f2696b; }

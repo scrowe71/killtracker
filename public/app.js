@@ -1,6 +1,6 @@
 // EVE Kill Tracker: front end. All number crunching happens here in the browser;
 // the Worker only hands over stored hourly/daily snapshots.
-export const APP_VERSION = '2.0.1';
+export const APP_VERSION = '2.1.0';
 const IMG = 'https://images.evetech.net';
 
 // ---------------------------------------------------------------- helpers
@@ -44,6 +44,7 @@ const secBadge = s => `<span class="sec" style="color:${secColor(s)}">${secShown
 const state = {
   SYS: {}, REG: {},              // static: systemId -> [name, regionId, sec], regionId -> name
   meta: null, sov: { systems: {}, alliances: {} }, me: { logged_in: false },
+  upg: {},                       // systemId -> [majorThreatArrayLevel, minorThreatArrayLevel] (0 = none) from the upgrades sheet
   pins: new Map(),               // systemId -> note
   hours: null, hoursN: 0,        // most recent hourly snapshots [{h, t, d}] (24, or 72 after a 72h export)
   days: {},                      // day -> {n, d}
@@ -59,6 +60,10 @@ const sysRegion = id => state.REG[state.SYS[id]?.[1]] || '';
 const sysSec = id => state.SYS[id]?.[2] ?? 0;
 const holder = id => state.sov.systems[id] || null;
 const allianceName = id => state.sov.alliances[id] || `Alliance ${id}`;
+// Threat Detection Arrays: -1 = system not in the upgrades sheet, 0 = none installed, 1-3 = level
+const tdaMajor = id => state.upg[id] ? state.upg[id][0] : -1;
+const tdaMinor = id => state.upg[id] ? state.upg[id][1] : -1;
+const tdaRow = id => ({ maj: tdaMajor(id), min: tdaMinor(id) });
 
 /** Does a system pass the sidebar filters? */
 function inScope(id) {
@@ -157,6 +162,9 @@ const th = (key, col, label, cls = '') => {
 const star = id => `<button class="star ${state.pins.has(Number(id)) ? 'on' : ''}" data-pin="${id}" title="${state.pins.has(Number(id)) ? 'Unpin' : 'Pin'} system">${state.pins.has(Number(id)) ? '★' : '☆'}</button>`;
 const sysCell = id => `<td class="sys">${star(id)}<a href="https://evemaps.dotlan.net/system/${encodeURIComponent(sysName(id).replace(/ /g, '_'))}" target="_blank" rel="noopener" title="Open in Dotlan">${esc(sysName(id))}</a></td>`;
 const sovCell = id => { const a = holder(id); return `<td class="dim sov">${a ? `<img src="${IMG}/alliances/${a}/logo?size=32" alt="" width="16" height="16" loading="lazy">${esc(allianceName(a))}` : ''}</td>`; };
+const tdaBadge = (v, kind) => v < 0 ? '' : v === 0 ? '<span class="dim">—</span>' : `<span class="tda l${v}" title="${kind} Threat Detection Array ${v}">${v}</span>`;
+const tdaCells = id => `<td class="num">${tdaBadge(tdaMajor(id), 'Major')}</td><td class="num">${tdaBadge(tdaMinor(id), 'Minor')}</td>`;
+const tdaHeads = key => th(key, 'maj', '<span title="Major Threat Detection Array level">Major</span>', 'num') + th(key, 'min', '<span title="Minor Threat Detection Array level">Minor</span>', 'num');
 const match = (id, q) => !q || sysName(id).toLowerCase().includes(q) || sysRegion(id).toLowerCase().includes(q);
 
 // ---------------------------------------------------------------- charts
@@ -203,7 +211,7 @@ async function viewLive(v) {
   const L = latest();
   if (!L) { v.innerHTML = '<div class="empty big"><h2>Waiting for the first hour of data</h2><p>The tracker checks ESI every 15 minutes. The first snapshot appears shortly after it goes live.</p></div>'; return; }
   const q = state.ui.liveQ.toLowerCase();
-  const rows = Object.entries(L.d).filter(([id]) => inScope(id)).map(([id, [npc = 0, ship = 0, pod = 0]]) => ({ id, name: sysName(id), npc, ship, pod, sec: sysSec(id), region: sysRegion(id) }));
+  const rows = Object.entries(L.d).filter(([id]) => inScope(id)).map(([id, [npc = 0, ship = 0, pod = 0]]) => ({ id, name: sysName(id), npc, ship, pod, sec: sysSec(id), region: sysRegion(id), ...tdaRow(id) }));
   const total = rows.reduce((n, r) => n + r.npc, 0), ships = rows.reduce((n, r) => n + r.ship, 0);
   const active = rows.filter(r => r.npc > 0);
   const hot = [...active].sort((a, b) => b.npc - a.npc)[0];
@@ -225,8 +233,8 @@ async function viewLive(v) {
       <span class="dim">${fmt(shown.length)} systems with kills this hour</span>
     </div>
     <div class="scroll-x"><table class="data">
-      <thead><tr>${th('live', 'name', 'System')}${th('live', 'sec', 'Sec', 'num')}${th('live', 'region', 'Region')}<th>Sovereignty</th>${th('live', 'npc', 'NPC', 'num')}${th('live', 'ship', 'Ships', 'num')}${th('live', 'pod', 'Pods', 'num')}</tr></thead>
-      <tbody>${shown.slice(0, limit).map(r => `<tr>${sysCell(r.id)}<td class="num">${secBadge(r.sec)}</td><td class="dim">${esc(r.region)}</td>${sovCell(r.id)}<td class="num"><b>${fmt(r.npc)}</b></td><td class="num ${r.ship ? 'warn' : 'dim'}">${r.ship || ''}</td><td class="num dim">${r.pod || ''}</td></tr>`).join('')}</tbody>
+      <thead><tr>${th('live', 'name', 'System')}${th('live', 'sec', 'Sec', 'num')}${tdaHeads('live')}${th('live', 'region', 'Region')}<th>Sovereignty</th>${th('live', 'npc', 'NPC', 'num')}${th('live', 'ship', 'Ships', 'num')}${th('live', 'pod', 'Pods', 'num')}</tr></thead>
+      <tbody>${shown.slice(0, limit).map(r => `<tr>${sysCell(r.id)}<td class="num">${secBadge(r.sec)}</td>${tdaCells(r.id)}<td class="dim">${esc(r.region)}</td>${sovCell(r.id)}<td class="num"><b>${fmt(r.npc)}</b></td><td class="num ${r.ship ? 'warn' : 'dim'}">${r.ship || ''}</td><td class="num dim">${r.pod || ''}</td></tr>`).join('')}</tbody>
     </table></div>
     ${shown.length > limit ? `<button class="link" id="liveAll">Show all ${fmt(shown.length)}</button>` : ''}`;
   const top = [...active].sort((a, b) => b.npc - a.npc).slice(0, 5);
@@ -240,7 +248,7 @@ async function viewReports(v) {
   v.innerHTML = '<div class="empty">Loading…</div>';
   const { totals, hours, days } = await totalsFor(tf);
   const q = state.ui.rQ.toLowerCase();
-  const rows = Object.entries(totals).filter(([id]) => inScope(id)).map(([id, s]) => ({ id, name: sysName(id), sec: sysSec(id), region: sysRegion(id), ...s, avg: s.active ? s.npc / s.active : 0 }));
+  const rows = Object.entries(totals).filter(([id]) => inScope(id)).map(([id, s]) => ({ id, name: sysName(id), sec: sysSec(id), region: sysRegion(id), ...s, avg: s.active ? s.npc / s.active : 0, ...tdaRow(id) }));
   const total = rows.reduce((n, r) => n + r.npc, 0);
   const active = rows.filter(r => r.npc > 0);
   const top = [...active].sort((a, b) => b.npc - a.npc)[0];
@@ -269,8 +277,8 @@ async function viewReports(v) {
       <span class="dim">${fmt(shown.length)} systems · click a column to sort</span>
     </div>
     <div class="scroll-x"><table class="data">
-      <thead><tr><th>#</th>${th('rep', 'name', 'System')}${th('rep', 'sec', 'Sec', 'num')}${th('rep', 'region', 'Region')}<th>Sovereignty</th>${th('rep', 'npc', 'NPC kills', 'num')}${th('rep', 'peak', 'Peak hour', 'num')}${th('rep', 'active', 'Hours active', 'num')}${th('rep', 'avg', 'Avg / active hour', 'num')}${th('rep', 'ship', 'Ship kills', 'num')}</tr></thead>
-      <tbody>${shown.slice(0, 300).map((r, i) => `<tr><td class="dim">${i + 1}</td>${sysCell(r.id)}<td class="num">${secBadge(r.sec)}</td><td class="dim">${esc(r.region)}</td>${sovCell(r.id)}<td class="num"><b>${fmt(r.npc)}</b></td><td class="num">${fmt(r.peak)}</td><td class="num dim">${fmt(r.active)}</td><td class="num">${fmt1(r.avg)}</td><td class="num ${r.ship ? 'warn' : 'dim'}">${r.ship ? fmt(r.ship) : ''}</td></tr>`).join('')}</tbody>
+      <thead><tr><th>#</th>${th('rep', 'name', 'System')}${th('rep', 'sec', 'Sec', 'num')}${tdaHeads('rep')}${th('rep', 'region', 'Region')}<th>Sovereignty</th>${th('rep', 'npc', 'NPC kills', 'num')}${th('rep', 'peak', 'Peak hour', 'num')}${th('rep', 'active', 'Hours active', 'num')}${th('rep', 'avg', 'Avg / active hour', 'num')}${th('rep', 'ship', 'Ship kills', 'num')}</tr></thead>
+      <tbody>${shown.slice(0, 300).map((r, i) => `<tr><td class="dim">${i + 1}</td>${sysCell(r.id)}<td class="num">${secBadge(r.sec)}</td>${tdaCells(r.id)}<td class="dim">${esc(r.region)}</td>${sovCell(r.id)}<td class="num"><b>${fmt(r.npc)}</b></td><td class="num">${fmt(r.peak)}</td><td class="num dim">${fmt(r.active)}</td><td class="num">${fmt1(r.avg)}</td><td class="num ${r.ship ? 'warn' : 'dim'}">${r.ship ? fmt(r.ship) : ''}</td></tr>`).join('')}</tbody>
     </table></div>
     ${shown.length > 300 ? '<p class="hint">Showing the top 300. Use search or filters to narrow down, or export everything from Data &amp; export.</p>' : ''}`;
 
@@ -308,7 +316,7 @@ async function viewLeast(v) {
   const { totals, hours } = await totalsFor(ui.luTf);
   const q = ui.luQ.toLowerCase();
   const held = Object.entries(state.sov.systems).filter(([id, a]) => a === alliance && state.SYS[id] && sysSec(id) <= ui.luSec && (f.region === 'all' || String(state.SYS[id][1]) === String(f.region)));
-  const rows = held.map(([id]) => { const s = totals[id] || { npc: 0, peak: 0, active: 0, ship: 0 }; return { id, name: sysName(id), sec: sysSec(id), region: sysRegion(id), ...s }; });
+  const rows = held.map(([id]) => { const s = totals[id] || { npc: 0, peak: 0, active: 0, ship: 0 }; return { id, name: sysName(id), sec: sysSec(id), region: sysRegion(id), ...s, ...tdaRow(id) }; });
   const shown = sortRows('least', rows.filter(r => match(r.id, q)), 'npc', 1);
   const zero = rows.filter(r => !r.npc).length;
   v.innerHTML = `${head}
@@ -323,8 +331,8 @@ async function viewLeast(v) {
       <span class="dim">Fewest NPC kills first · ${hours ? `${fmt(hours)} hours of data` : ''}</span>
     </div>
     <div class="scroll-x"><table class="data">
-      <thead><tr><th>#</th>${th('least', 'name', 'System')}${th('least', 'sec', 'True-sec', 'num')}${th('least', 'region', 'Region')}${th('least', 'npc', 'NPC kills', 'num')}${th('least', 'peak', 'Peak hour', 'num')}${th('least', 'active', 'Hours active', 'num')}${th('least', 'ship', 'Ship kills', 'num')}</tr></thead>
-      <tbody>${shown.map((r, i) => `<tr><td class="dim">${i + 1}</td>${sysCell(r.id)}<td class="num">${secBadge(r.sec)} <small class="dim">${r.sec.toFixed(2)}</small></td><td class="dim">${esc(r.region)}</td><td class="num"><b class="${r.npc ? '' : 'good'}">${fmt(r.npc)}</b></td><td class="num">${fmt(r.peak)}</td><td class="num dim">${fmt(r.active)}</td><td class="num ${r.ship ? 'warn' : 'dim'}">${r.ship ? fmt(r.ship) : ''}</td></tr>`).join('')}</tbody>
+      <thead><tr><th>#</th>${th('least', 'name', 'System')}${th('least', 'sec', 'True-sec', 'num')}${tdaHeads('least')}${th('least', 'region', 'Region')}${th('least', 'npc', 'NPC kills', 'num')}${th('least', 'peak', 'Peak hour', 'num')}${th('least', 'active', 'Hours active', 'num')}${th('least', 'ship', 'Ship kills', 'num')}</tr></thead>
+      <tbody>${shown.map((r, i) => `<tr><td class="dim">${i + 1}</td>${sysCell(r.id)}<td class="num">${secBadge(r.sec)} <small class="dim">${r.sec.toFixed(2)}</small></td>${tdaCells(r.id)}<td class="dim">${esc(r.region)}</td><td class="num"><b class="${r.npc ? '' : 'good'}">${fmt(r.npc)}</b></td><td class="num">${fmt(r.peak)}</td><td class="num dim">${fmt(r.active)}</td><td class="num ${r.ship ? 'warn' : 'dim'}">${r.ship ? fmt(r.ship) : ''}</td></tr>`).join('')}</tbody>
     </table></div>`;
 }
 
@@ -339,15 +347,15 @@ async function viewPinned(v) {
   if (state.hoursN < 48) await loadHours(48);
   const h1 = sumHours(lastHours(1)).totals, h24 = sumHours(lastHours(24)).totals, d7 = sumDays(daysAgo(6)).totals, d30 = sumDays(daysAgo(29)).totals;
   const ids = [...state.pins.keys()];
-  const rows = sortRows('pins', ids.map(id => ({ id, name: sysName(id), sec: sysSec(id), region: sysRegion(id), note: state.pins.get(id), h1: h1[id]?.npc || 0, h24: h24[id]?.npc || 0, d7: d7[id]?.npc || 0, d30: d30[id]?.npc || 0, ship24: h24[id]?.ship || 0 })), 'name', 1);
+  const rows = sortRows('pins', ids.map(id => ({ id, name: sysName(id), sec: sysSec(id), region: sysRegion(id), note: state.pins.get(id), h1: h1[id]?.npc || 0, h24: h24[id]?.npc || 0, d7: d7[id]?.npc || 0, d30: d30[id]?.npc || 0, ship24: h24[id]?.ship || 0, ...tdaRow(id) })), 'name', 1);
   v.innerHTML = `
     <section class="panel chart-panel">
       <div class="panel-head"><h3>Pinned systems · NPC kills per hour, last 48 hours</h3><span class="dim">first 8 pins</span></div>
       <div class="chart-box"><canvas id="pinChart"></canvas></div>
     </section>
     <div class="scroll-x"><table class="data">
-      <thead><tr>${th('pins', 'name', 'System')}${th('pins', 'sec', 'Sec', 'num')}${th('pins', 'region', 'Region')}<th>Sovereignty</th>${th('pins', 'h1', 'Last hour', 'num')}${th('pins', 'h24', '24 hours', 'num')}${th('pins', 'd7', '7 days', 'num')}${th('pins', 'd30', '30 days', 'num')}${th('pins', 'ship24', 'Ship kills 24h', 'num')}<th>Note</th></tr></thead>
-      <tbody>${rows.map(r => `<tr>${sysCell(r.id)}<td class="num">${secBadge(r.sec)}</td><td class="dim">${esc(r.region)}</td>${sovCell(r.id)}<td class="num"><b>${fmt(r.h1)}</b></td><td class="num">${fmt(r.h24)}</td><td class="num">${fmt(r.d7)}</td><td class="num">${fmt(r.d30)}</td><td class="num ${r.ship24 ? 'warn' : 'dim'}">${r.ship24 || ''}</td>
+      <thead><tr>${th('pins', 'name', 'System')}${th('pins', 'sec', 'Sec', 'num')}${tdaHeads('pins')}${th('pins', 'region', 'Region')}<th>Sovereignty</th>${th('pins', 'h1', 'Last hour', 'num')}${th('pins', 'h24', '24 hours', 'num')}${th('pins', 'd7', '7 days', 'num')}${th('pins', 'd30', '30 days', 'num')}${th('pins', 'ship24', 'Ship kills 24h', 'num')}<th>Note</th></tr></thead>
+      <tbody>${rows.map(r => `<tr>${sysCell(r.id)}<td class="num">${secBadge(r.sec)}</td>${tdaCells(r.id)}<td class="dim">${esc(r.region)}</td>${sovCell(r.id)}<td class="num"><b>${fmt(r.h1)}</b></td><td class="num">${fmt(r.h24)}</td><td class="num">${fmt(r.d7)}</td><td class="num">${fmt(r.d30)}</td><td class="num ${r.ship24 ? 'warn' : 'dim'}">${r.ship24 || ''}</td>
         <td><input class="note" data-note="${r.id}" value="${esc(r.note)}" placeholder="Add a note…" maxlength="200"></td></tr>`).join('')}</tbody>
     </table></div>`;
   const hrs = lastHours(48);
@@ -366,6 +374,7 @@ async function viewData(v) {
         <div class="kv"><span>Daily summaries</span><b>${fmt(m.days)} ${m.first_day ? `<small class="dim">(${m.first_day} → ${m.last_day})</small>` : ''}</b></div>
         <div class="kv"><span>Latest ESI data</span><b>${evetime(m.last_taken_at)} EVE</b></div>
         <div class="kv"><span>Sovereignty updated</span><b>${m.sov_updated ? ago(m.sov_updated) : '—'}</b></div>
+        <div class="kv"><span>Threat array upgrades</span><b>${m.upgrades_updated ? `${fmt(Object.keys(state.upg).length)} systems <small class="dim">${ago(m.upgrades_updated)}</small>` : '—'}</b></div>
         <p class="hint">Hourly data is kept for ${m.retention_days} days. Daily totals per system are kept forever. ESI publishes new numbers about once an hour and the tracker checks every 15 minutes.</p>
         ${state.me.logged_in ? '<button id="pollNow">Check ESI now</button>' : ''}
       </section>
@@ -387,25 +396,26 @@ function download(name, text) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 const csvQ = s => `"${String(s).replace(/"/g, '""')}"`;
+const tdaCsv = id => state.upg[id] ? state.upg[id].join(',') : ',';
 async function exportCsv(kind) {
   const lines = [];
   if (kind.startsWith('h')) {
     if (kind === 'h72' && state.hoursN < 72) await loadHours(72);
-    lines.push('hour_utc,system_id,system,region,true_sec,sov_alliance,npc_kills,ship_kills,pod_kills');
+    lines.push('hour_utc,system_id,system,region,true_sec,major_tda,minor_tda,sov_alliance,npc_kills,ship_kills,pod_kills');
     for (const h of lastHours(kind === 'h24' ? 24 : 72)) for (const [id, [npc = 0, ship = 0, pod = 0]] of Object.entries(h.d)) {
       if (!inScope(id)) continue;
-      lines.push([h.h + ':00', id, csvQ(sysName(id)), csvQ(sysRegion(id)), sysSec(id).toFixed(3), csvQ(holder(id) ? allianceName(holder(id)) : ''), npc, ship, pod].join(','));
+      lines.push([h.h + ':00', id, csvQ(sysName(id)), csvQ(sysRegion(id)), sysSec(id).toFixed(3), tdaCsv(id), csvQ(holder(id) ? allianceName(holder(id)) : ''), npc, ship, pod].join(','));
     }
   } else {
     const from = kind === 'd30' ? daysAgo(29) : null;
     await ensureDays(from);
-    lines.push('day_utc,hours_recorded,system_id,system,region,true_sec,sov_alliance,npc_kills,npc_peak_hour,hours_with_npc_kills,ship_kills,pod_kills');
+    lines.push('day_utc,hours_recorded,system_id,system,region,true_sec,major_tda,minor_tda,sov_alliance,npc_kills,npc_peak_hour,hours_with_npc_kills,ship_kills,pod_kills');
     for (const day of Object.keys(state.days).sort()) {
       if (from && day < from) continue;
       const { n, d } = state.days[day];
       for (const [id, [npc = 0, peak = 0, act = 0, ship = 0, pod = 0]] of Object.entries(d)) {
         if (!inScope(id)) continue;
-        lines.push([day, n, id, csvQ(sysName(id)), csvQ(sysRegion(id)), sysSec(id).toFixed(3), csvQ(holder(id) ? allianceName(holder(id)) : ''), npc, peak, act, ship, pod].join(','));
+        lines.push([day, n, id, csvQ(sysName(id)), csvQ(sysRegion(id)), sysSec(id).toFixed(3), tdaCsv(id), csvQ(holder(id) ? allianceName(holder(id)) : ''), npc, peak, act, ship, pod].join(','));
       }
     }
   }
@@ -516,8 +526,14 @@ function renderWho() {
 }
 
 async function refresh() {
-  const [meta, sov] = await Promise.all([api('/api/meta', { cache: 'no-cache' }), api('/api/sov', { cache: 'no-cache' })]);
+  const [meta, sov, upg] = await Promise.all([api('/api/meta', { cache: 'no-cache' }), api('/api/sov', { cache: 'no-cache' }), api('/api/upgrades', { cache: 'no-cache' }).catch(() => null)]);
   state.meta = meta; state.sov = { systems: {}, alliances: {}, ...sov };
+  if (upg?.systems) {
+    const byName = {};
+    for (const [id, s] of Object.entries(state.SYS)) byName[s[0].toUpperCase()] = id;
+    state.upg = {};
+    for (const [name, lv] of Object.entries(upg.systems)) { const id = byName[name.trim().toUpperCase()]; if (id) state.upg[id] = lv; }
+  }
   for (const k of Object.keys(state.sov.systems)) state.sov.systems[k] = Number(state.sov.systems[k]);
   await loadHours();
   state.days = {}; state.daysLoaded = null;

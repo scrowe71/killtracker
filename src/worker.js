@@ -1,5 +1,6 @@
 // EVE Kill Tracker: Cloudflare Worker.
-//   * scheduled():  every 15 min, stores the newest hourly ESI kill counts and (every 6h) sovereignty
+//   * scheduled():  every 15 min, stores the newest hourly ESI kill counts, (every 6h) sovereignty
+//                   and (hourly) sov hub threat-array upgrades from the published Google Sheet
 //   * /auth/*:      EVE SSO login (PKCE, no client secret), sessions in D1
 //   * /api/*:       kill data, sovereignty, per-character pinned systems
 //   * everything else: static files in /public
@@ -110,13 +111,13 @@ async function api(req, env, path, fetchImpl) {
         await scheduled(env, fetchImpl);
       }
     }
-    const [h, d, last, sovUpd, lastRun] = await Promise.all([
+    const [h, d, last, sovUpd, lastRun, upgUpd] = await Promise.all([
       db.prepare('SELECT MIN(hour) AS first, MAX(hour) AS last, COUNT(*) AS n FROM hours').first(),
       db.prepare('SELECT MIN(day) AS first, MAX(day) AS last, COUNT(*) AS n FROM days').first(),
-      getMeta(db, 'last_taken_at'), getMeta(db, 'sov_updated'), getMeta(db, 'last_run'),
+      getMeta(db, 'last_taken_at'), getMeta(db, 'sov_updated'), getMeta(db, 'last_run'), getMeta(db, 'upgrades_updated'),
     ]);
     return json({ first_hour: h.first, last_hour: h.last, hours: h.n, first_day: d.first, last_day: d.last, days: d.n,
-      last_taken_at: last, sov_updated: sovUpd ? Number(sovUpd) : null, retention_days: RETENTION_DAYS,
+      last_taken_at: last, sov_updated: sovUpd ? Number(sovUpd) : null, upgrades_updated: upgUpd ? Number(upgUpd) : null, retention_days: RETENTION_DAYS,
       last_run: lastRun ? JSON.parse(lastRun) : null }, 200, { 'Cache-Control': 'no-store' });
   }
 
@@ -147,6 +148,10 @@ async function api(req, env, path, fetchImpl) {
       ? await db.prepare('SELECT day, hours, data FROM days WHERE day >= ? AND day <= ? ORDER BY day').bind(from, to).all()
       : await db.prepare('SELECT day, hours, data FROM days WHERE day <= ? ORDER BY day').bind(to).all();
     return json(dayRows(results), 200, { 'Cache-Control': to < today() ? 'public, max-age=86400' : 'public, max-age=120' });
+  }
+
+  if (path === '/api/upgrades' && m === 'GET') {
+    return json((await getMeta(db, 'upgrades')) || '{"updated":null,"systems":{}}', 200, { 'Cache-Control': 'no-cache' });
   }
 
   if (path === '/api/sov' && m === 'GET') {
