@@ -150,6 +150,22 @@ async function api(req, env, path, fetchImpl) {
     return json(dayRows(results), 200, { 'Cache-Control': to < today() ? 'public, max-age=86400' : 'public, max-age=120' });
   }
 
+  // one system's history: hourly (last ?days, max retention) and daily (all time), pulled out with json_extract
+  const sys = path.match(/^\/api\/system\/(\d+)$/);
+  if (sys && m === 'GET') {
+    const id = Number(sys[1]);
+    if (!validSystem(id)) return fail(400, 'Not a solar system id');
+    const days = Math.min(RETENTION_DAYS, Math.max(1, Number(q.get('days')) || 30));
+    const from = new Date(Date.now() - days * 86400e3).toISOString().slice(0, 13);
+    const key = `$."${id}"`;
+    const [h, d] = await db.batch([
+      db.prepare('SELECT hour, json_extract(data, ?) AS v FROM hours WHERE hour >= ? ORDER BY hour').bind(key, from),
+      db.prepare('SELECT day, hours, json_extract(data, ?) AS v FROM days ORDER BY day').bind(key),
+    ]);
+    const body = `{"id":${id},"hours":[${h.results.map(r => `["${r.hour}",${r.v || '[]'}]`).join(',')}],"days":[${d.results.map(r => `["${r.day}",${r.hours},${r.v || '[]'}]`).join(',')}]}`;
+    return json(body, 200, { 'Cache-Control': 'public, max-age=300' });
+  }
+
   if (path === '/api/upgrades' && m === 'GET') {
     return json((await getMeta(db, 'upgrades')) || '{"updated":null,"systems":{}}', 200, { 'Cache-Control': 'no-cache' });
   }

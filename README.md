@@ -6,6 +6,7 @@ Hourly NPC, ship and pod kill numbers for **every system in EVE**, at https://ki
 - **Reports:** 24 hours, 7 / 30 / 90 days or all time. Shows NPC kills by region and a sortable leaderboard (total, peak hour, hours active, average per active hour, ship kills).
 - **Least used:** pick any alliance that holds sovereignty plus a true-sec limit, and see the systems it holds with the fewest NPC kills, which makes it easy to find quiet ratting spots.
 - **Pinned:** log in with EVE and pin systems, with notes. Pins are stored on the server, so they follow your character to any device.
+- **System pages:** click any system name for its own page (`/system/<name>`): NPC kills for last hour / 24h / 7d / 30d / 90d / all time, rank in its region, threat arrays, quietest and busiest hours, a single-system chart you can switch between last hour, 24 hours, 7 days and 30 days, and hours with player kills. Links out to Dotlan and zKillboard.
 - **Data & export:** CSV downloads, hourly (24 or 72 hours) or daily (30 days or all time).
 - **Threat arrays:** every table shows the **Major** and **Minor Threat Detection Array** level (1–3, or — for none) next to Sec. These come from the published *GSF Upgrades* Google Sheet and refresh hourly; systems not in the sheet are left blank.
 - **Filters** apply to every tab: region, sovereignty (all space / held by an alliance / not held by it / no player sov) and true-sec band (high, low, null, wormholes).

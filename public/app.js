@@ -1,6 +1,6 @@
 // EVE Kill Tracker: front end. All number crunching happens here in the browser;
 // the Worker only hands over stored hourly/daily snapshots.
-export const APP_VERSION = '2.1.0';
+export const APP_VERSION = '2.2.0';
 const IMG = 'https://images.evetech.net';
 
 // ---------------------------------------------------------------- helpers
@@ -51,8 +51,10 @@ const state = {
   daysLoaded: null,              // earliest day fetched
   tab: ls.get('kt.tab', 'live'),
   f: ls.get('kt.filters', { region: 'all', sov: 'all', alliance: null, sec: 'all' }),
-  ui: { liveQ: '', liveAll: false, rTf: '7d', rQ: '', luTf: '24h', luSec: -0.75, luQ: '', pinTf: '24h', sort: {} },
+  ui: { sysTf: '24h', liveQ: '', liveAll: false, rTf: '7d', rQ: '', luTf: '24h', luSec: -0.75, luQ: '', pinTf: '24h', sort: {} },
   charts: {},
+  route: { sys: null },          // set when showing a /system/<name> page
+  sysCache: {},                  // systemId -> {at, data} from /api/system/:id
 };
 const isWH = id => id >= 31000000 && id < 32000000;
 const sysName = id => state.SYS[id]?.[0] || `System ${id}`;
@@ -160,7 +162,9 @@ const th = (key, col, label, cls = '') => {
   return `<th class="sortable ${cls} ${on ? 'on' : ''}" data-sort="${key}:${col}">${label}${on ? (s.dir < 0 ? ' ▾' : ' ▴') : ''}</th>`;
 };
 const star = id => `<button class="star ${state.pins.has(Number(id)) ? 'on' : ''}" data-pin="${id}" title="${state.pins.has(Number(id)) ? 'Unpin' : 'Pin'} system">${state.pins.has(Number(id)) ? '★' : '☆'}</button>`;
-const sysCell = id => `<td class="sys">${star(id)}<a href="https://evemaps.dotlan.net/system/${encodeURIComponent(sysName(id).replace(/ /g, '_'))}" target="_blank" rel="noopener" title="Open in Dotlan">${esc(sysName(id))}</a></td>`;
+const sysCell = id => `<td class="sys">${star(id)}<a href="${sysUrl(id)}" data-sys="${id}" title="System details">${esc(sysName(id))}</a></td>`;
+const sysUrl = id => `/system/${encodeURIComponent(sysName(id))}`;
+const dotlanUrl = id => `https://evemaps.dotlan.net/system/${encodeURIComponent(sysName(id).replace(/ /g, '_'))}`;
 const sovCell = id => { const a = holder(id); return `<td class="dim sov">${a ? `<img src="${IMG}/alliances/${a}/logo?size=32" alt="" width="16" height="16" loading="lazy">${esc(allianceName(a))}` : ''}</td>`; };
 const tdaBadge = (v, kind) => v < 0 ? '' : v === 0 ? '<span class="dim">—</span>' : `<span class="tda l${v}" title="${kind} Threat Detection Array ${v}">${v}</span>`;
 const tdaCells = id => `<td class="num">${tdaBadge(tdaMajor(id), 'Major')}</td><td class="num">${tdaBadge(tdaMinor(id), 'Minor')}</td>`;
@@ -189,11 +193,12 @@ function lineChart(key, canvas, labels, series, opts = {}) {
 // ---------------------------------------------------------------- views
 const VIEWS = { live: viewLive, reports: viewReports, least: viewLeast, pinned: viewPinned, data: viewData };
 async function render() {
-  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === state.tab));
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', !state.route.sys && b.dataset.tab === state.tab));
+  document.title = state.route.sys ? `${sysName(state.route.sys)} · EVE Kill Tracker` : 'EVE Kill Tracker: NPC and ship kills across New Eden';
   $('#pinCount').textContent = state.pins.size ? state.pins.size : '';
   sideStats();
   const v = $('#view');
-  try { await VIEWS[state.tab](v); }
+  try { await (state.route.sys ? viewSystem(v, state.route.sys) : VIEWS[state.tab](v)); }
   catch (e) { console.error(e); v.innerHTML = `<div class="empty big warn">${esc(e.message)}</div>`; }
 }
 
@@ -362,6 +367,179 @@ async function viewPinned(v) {
   lineChart('pins', $('#pinChart'), hrs.map(h => h.h.slice(5).replace('T', ' ') + 'h'), ids.slice(0, 8).map(id => ({ label: sysName(id), data: hrs.map(h => h.d[id]?.[0] || 0) })));
 }
 
+// ---- System page (/system/<name>)
+async function loadSystem(id) {
+  const c = state.sysCache[id];
+  if (c && Date.now() - c.at < 5 * 60e3) return c.data;
+  const data = await api(`/api/system/${id}?days=30`);
+  state.sysCache[id] = { at: Date.now(), data };
+  return data;
+}
+const TDA_NAME = v => v > 0 ? `Level ${v}` : v === 0 ? 'None' : 'Not in sheet';
+async function viewSystem(v, id) {
+  if (!state.SYS[id]) { v.innerHTML = '<div class="empty big"><h2>Unknown system</h2><p><a href="/">Back to the tracker</a></p></div>'; return; }
+  v.innerHTML = '<div class="empty">Loading…</div>';
+  const [data] = await Promise.all([loadSystem(id), ensureDays(daysAgo(6))]);
+  if (state.route.sys !== id) return;   // user moved on while loading
+
+  // hourly: fill gaps so charts have one point per stored hour
+  const hours = data.hours.map(([h, [npc = 0, ship = 0, pod = 0]]) => ({ h, npc, ship, pod }));
+  const days = data.days.map(([day, n, [npc = 0, peak = 0, act = 0, ship = 0, pod = 0]]) => ({ day, n, npc, peak, act, ship, pod }));
+  const sumH = list => list.reduce((a, r) => ({ npc: a.npc + r.npc, ship: a.ship + r.ship, pod: a.pod + r.pod, active: a.active + (r.npc ? 1 : 0), peak: Math.max(a.peak, r.npc) }), { npc: 0, ship: 0, pod: 0, active: 0, peak: 0 });
+  const sumD = from => days.filter(d => !from || d.day >= from).reduce((a, r) => ({ npc: a.npc + r.npc, ship: a.ship + r.ship, pod: a.pod + r.pod, active: a.active + r.act, peak: Math.max(a.peak, r.peak), hours: a.hours + r.n }), { npc: 0, ship: 0, pod: 0, active: 0, peak: 0, hours: 0 });
+  const h1 = sumH(hours.slice(-1)), h24 = sumH(hours.slice(-24));
+  const d7 = sumD(daysAgo(6)), d30 = sumD(daysAgo(29)), d90 = sumD(daysAgo(89)), all = sumD(null);
+
+  // rank by NPC kills over 7 days, in its region and in all of New Eden
+  const tot7 = sumDays(daysAgo(6)).totals;
+  const regionId = state.SYS[id][1];
+  const ranked = Object.entries(tot7).filter(([, t]) => t.npc > 0).sort((a, b) => b[1].npc - a[1].npc);
+  const rankAll = ranked.findIndex(([sid]) => Number(sid) === Number(id)) + 1;
+  const inRegion = ranked.filter(([sid]) => state.SYS[sid]?.[1] === regionId);
+  const rankReg = inRegion.findIndex(([sid]) => Number(sid) === Number(id)) + 1;
+
+  // average NPC kills by hour of day (EVE time), last 30 days
+  const byHod = Array.from({ length: 24 }, () => ({ n: 0, k: 0 }));
+  for (const r of hours) { const b = byHod[Number(r.h.slice(11, 13))]; b.n++; b.k += r.npc; }
+  const hod = byHod.map(b => b.n ? b.k / b.n : 0);
+  const best = hod.map((k, i) => [i, k]).sort((a, b) => a[1] - b[1]);
+  const quiet = best.slice(0, 3).map(([i]) => `${String(i).padStart(2, '0')}:00`).join(', ');
+  const busy = best.slice(-3).reverse().map(([i]) => `${String(i).padStart(2, '0')}:00`).join(', ');
+
+  const a = holder(id), sec = sysSec(id), pinned = state.pins.has(Number(id));
+  const fights = hours.filter(r => r.ship || r.pod).slice(-30).reverse();
+  const tda = (val, kind) => `<div class="kv"><span>${kind} Threat Detection Array</span><b>${val > 0 ? tdaBadge(val, kind) + ' ' : ''}${TDA_NAME(val)}</b></div>`;
+  v.innerHTML = `
+    <div class="sys-head">
+      <button class="link" id="sysBack">← Back</button>
+      <div class="sys-title">
+        <h1>${star(id)} ${esc(sysName(id))} ${secBadge(sec)} <small class="dim">${sec.toFixed(3)}</small></h1>
+        <div class="dim">${esc(sysRegion(id))}${a ? ` · <img src="${IMG}/alliances/${a}/logo?size=32" alt="" width="16" height="16"> ${esc(allianceName(a))}` : isWH(id) ? ' · Wormhole' : ' · No player sovereignty'}</div>
+      </div>
+      <div class="sys-links">
+        <a class="btn" href="${dotlanUrl(id)}" target="_blank" rel="noopener">Dotlan ↗</a>
+        <a class="btn" href="https://zkillboard.com/system/${id}/" target="_blank" rel="noopener">zKillboard ↗</a>
+      </div>
+    </div>
+    <section class="stats">
+      <div class="stat"><span>NPC kills last hour</span><b>${fmt(h1.npc)}</b><small>${latest() ? `ESI hour ending ${evetime(latest().t).slice(11)}` : ''}</small></div>
+      <div class="stat"><span>NPC kills 24 hours</span><b>${fmt(h24.npc)}</b><small>${h24.active} of ${Math.min(24, hours.length)} hours active</small></div>
+      <div class="stat"><span>NPC kills 7 days</span><b>${fmt(d7.npc)}</b><small>${rankReg ? `#${rankReg} of ${inRegion.length} in ${esc(sysRegion(id))} · #${fmt(rankAll)} in EVE` : 'no NPC kills'}</small></div>
+      <div class="stat"><span>Ship kills 7 days</span><b class="${d7.ship ? 'warn' : ''}">${fmt(d7.ship)}</b><small>${fmt(d7.pod)} pods</small></div>
+    </section>
+    <div class="two-col">
+      <section class="panel">
+        <h3>NPC kills</h3>
+        <div class="kv"><span>30 days</span><b>${fmt(d30.npc)}</b></div>
+        <div class="kv"><span>90 days</span><b>${fmt(d90.npc)}</b></div>
+        <div class="kv"><span>All time <small class="dim">(since ${days[0]?.day || '—'})</small></span><b>${fmt(all.npc)}</b></div>
+        <div class="kv"><span>Peak hour, 30 days</span><b>${fmt(d30.peak)}</b></div>
+        <div class="kv"><span>Avg per active hour, 30 days</span><b>${d30.active ? fmt1(d30.npc / d30.active) : '—'}</b></div>
+        <div class="kv"><span>Hours active, 30 days</span><b>${fmt(d30.active)} <small class="dim">of ${fmt(d30.hours)}</small></b></div>
+      </section>
+      <section class="panel">
+        <h3>System</h3>
+        ${tda(tdaMajor(id), 'Major')}
+        ${tda(tdaMinor(id), 'Minor')}
+        <div class="kv"><span>Quietest hours (EVE)</span><b>${hours.length ? quiet : '—'}</b></div>
+        <div class="kv"><span>Busiest hours (EVE)</span><b>${hours.length ? busy : '—'}</b></div>
+        <div class="kv"><span>Ship / pod kills, 30 days</span><b class="${d30.ship ? 'warn' : ''}">${fmt(d30.ship)} / ${fmt(d30.pod)}</b></div>
+        ${pinned ? `<div class="kv"><span>Note</span><input class="note" data-note="${id}" value="${esc(state.pins.get(Number(id)))}" placeholder="Add a note…" maxlength="200"></div>` : ''}
+      </section>
+    </div>
+    <section class="panel chart-panel">
+      <div class="panel-head"><h3 id="sysChartTitle"></h3>
+        <span class="seg">${[['1h', 'Last hour'], ['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days']].map(([k, l]) => `<button data-systf="${k}" class="${k === state.ui.sysTf ? 'on' : ''}">${l}</button>`).join('')}</span></div>
+      <div class="chart-box"><canvas id="sysHours"></canvas></div>
+      <p class="hint" id="sysChartHint"></p>
+    </section>
+    <div class="two-col">
+      <section class="panel chart-panel">
+        <div class="panel-head"><h3>Average NPC kills by hour of day</h3><span class="dim">last 30 days, EVE time</span></div>
+        <div class="chart-box"><canvas id="sysHod"></canvas></div>
+      </section>
+      <section class="panel chart-panel">
+        <div class="panel-head"><h3>NPC kills per day</h3><span class="dim">all history</span></div>
+        <div class="chart-box"><canvas id="sysDays"></canvas></div>
+      </section>
+    </div>
+    <section class="panel">
+      <h3>Hours with player kills <small class="dim">(last 30 days, newest first)</small></h3>
+      ${fights.length ? `<table class="data"><thead><tr><th>Hour (EVE)</th><th class="num">Ships</th><th class="num">Pods</th><th class="num">NPC</th></tr></thead>
+        <tbody>${fights.map(r => `<tr><td>${r.h.replace('T', ' ')}:00</td><td class="num warn">${r.ship || ''}</td><td class="num dim">${r.pod || ''}</td><td class="num">${fmt(r.npc)}</td></tr>`).join('')}</tbody></table>
+        <p class="hint">See the actual kills on <a href="https://zkillboard.com/system/${id}/" target="_blank" rel="noopener">zKillboard</a>.</p>` : '<p class="dim">No ships or pods killed here in the last 30 days.</p>'}
+    </section>`;
+  state.sysCur = { hours, hod };
+  drawSysChart();
+  lineChart('sysHod', $('#sysHod'), hod.map((_, i) => String(i).padStart(2, '0')), [{ label: 'Avg NPC kills', data: hod.map(k => Math.round(k * 10) / 10) }], { type: 'bar' });
+  lineChart('sysDays', $('#sysDays'), days.map(d => d.day.slice(5)), [{ label: 'NPC kills', data: days.map(d => d.npc) }]);
+}
+
+/** The single-system activity chart on the system page; redraws without re-rendering the page. */
+function drawSysChart() {
+  const cur = state.sysCur, canvas = $('#sysHours');
+  if (!cur || !canvas) return;
+  const tf = state.ui.sysTf;
+  document.querySelectorAll('[data-systf]').forEach(b => b.classList.toggle('on', b.dataset.systf === tf));
+  if (!window.Chart) { canvas.parentElement.innerHTML = '<p class="dim">Chart library did not load.</p>'; return; }
+  state.charts.sys?.destroy();
+  const { hours, hod } = cur;
+  let labels, npc, ship, type = 'line', title, hint = '';
+  if (tf === '1h') {
+    // ESI only reports whole-hour totals, so compare the latest hour with this system's usual hour
+    const L = hours[hours.length - 1] || { h: '', npc: 0, ship: 0 };
+    const avg = list => list.length ? list.reduce((n, r) => n + r.npc, 0) / list.length : 0;
+    const hodNow = Number(L.h.slice(11, 13));
+    labels = ['Last hour', 'Avg hour, 24h', 'Avg hour, 7 days', `Avg ${String(hodNow).padStart(2, '0')}:00 hour, 30 days`];
+    npc = [L.npc, avg(hours.slice(-24)), avg(hours.slice(-168)), hod[hodNow] || 0].map(n => Math.round(n * 10) / 10);
+    ship = null; type = 'bar';
+    title = `Last hour (${L.h ? L.h.replace('T', ' ') + ':00' : '—'} EVE) compared with usual`;
+    hint = `ESI publishes one total per hour, so this compares the latest hour with this system's normal levels. Ship kills last hour: ${L.ship || 0}, pods: ${L.pod || 0}.`;
+  } else if (tf === '30d') {
+    const days = {};
+    for (const r of hours) { const d = days[r.h.slice(0, 10)] ||= { npc: 0, ship: 0 }; d.npc += r.npc; d.ship += r.ship; }
+    const keys = Object.keys(days).sort().slice(-30);
+    labels = keys.map(d => d.slice(5)); npc = keys.map(d => days[d].npc); ship = keys.map(d => days[d].ship); type = 'bar';
+    title = 'NPC and ship kills per day · last 30 days';
+  } else {
+    const list = hours.slice(tf === '24h' ? -24 : -168);
+    labels = list.map(r => tf === '24h' ? r.h.slice(11) + ':00' : r.h.slice(5).replace('T', ' ') + 'h');
+    npc = list.map(r => r.npc); ship = list.map(r => r.ship);
+    title = `NPC and ship kills per hour · last ${tf === '24h' ? '24 hours' : '7 days'}`;
+  }
+  $('#sysChartTitle').textContent = title;
+  $('#sysChartHint').textContent = hint;
+  $('#sysChartHint').hidden = !hint;
+  const ds = [{ label: 'NPC kills', data: npc, type, borderColor: '#e8a33d', backgroundColor: type === 'bar' ? '#e8a33dcc' : '#e8a33d33', fill: type === 'line', tension: .25, pointRadius: 0, borderWidth: 2, yAxisID: 'y', order: 2 }];
+  if (ship) ds.push({ label: 'Ship kills', data: ship, type: 'line', borderColor: '#f2696b', backgroundColor: '#f2696b', pointRadius: ship.map(v => v ? 3 : 0), borderWidth: 1.5, tension: 0, yAxisID: 'y2', order: 1 });
+  state.charts.sys = new Chart(canvas, {
+    type, data: { labels, datasets: ds },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { labels: { color: '#c9d3de', boxWidth: 12 } }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${fmt1(c.parsed.y)}` } } },
+      scales: {
+        x: { ticks: { color: '#7f8c9a', maxTicksLimit: tf === '24h' ? 24 : 14 }, grid: { color: '#1b2430' } },
+        y: { ticks: { color: '#7f8c9a' }, grid: { color: '#1b2430' }, beginAtZero: true, title: { display: true, text: 'NPC kills', color: '#7f8c9a' } },
+        ...(ship ? { y2: { position: 'right', beginAtZero: true, suggestedMax: 5, ticks: { color: '#f2696b', precision: 0 }, grid: { display: false }, title: { display: true, text: 'Ship kills', color: '#f2696b' } } } : {}),
+      },
+    },
+  });
+}
+
+// ---------------------------------------------------------------- routing
+function routeFromUrl() {
+  const m = location.pathname.match(/^\/system\/(.+)$/);
+  if (!m) { state.route.sys = null; return; }
+  const name = decodeURIComponent(m[1]).toUpperCase();
+  const hit = Object.entries(state.SYS).find(([, s]) => s[0].toUpperCase() === name);
+  state.route.sys = hit ? hit[0] : '0';
+}
+function go(path) {
+  if (location.pathname !== path) { history.pushState(null, '', path); state.navigated = true; }
+  routeFromUrl(); window.scrollTo(0, 0); render();
+}
+window.addEventListener('popstate', () => { routeFromUrl(); render(); });
+
 // ---- Data & export
 async function viewData(v) {
   const m = state.meta;
@@ -447,8 +625,11 @@ function saveFilters() { ls.set('kt.filters', state.f); render(); }
 // ---------------------------------------------------------------- events
 document.addEventListener('click', async e => {
   const t = e.target;
+  const sysLink = t.closest('a[data-sys]');
+  if (sysLink && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) { e.preventDefault(); return go(sysLink.getAttribute('href')); }
+  if (t.id === 'sysBack') { if (state.navigated) return history.back(); return go('/'); }
   const tab = t.closest('[data-tab]');
-  if (tab) { state.tab = tab.dataset.tab; ls.set('kt.tab', state.tab); return render(); }
+  if (tab) { state.tab = tab.dataset.tab; ls.set('kt.tab', state.tab); if (state.route.sys) return go('/'); return render(); }
   const so = t.closest('[data-sort]');
   if (so) {
     const [key, col] = so.dataset.sort.split(':');
@@ -458,6 +639,8 @@ document.addEventListener('click', async e => {
   }
   const rtf = t.closest('[data-rtf]');
   if (rtf) { state.ui.rTf = rtf.dataset.rtf; return render(); }
+  const systf = t.closest('[data-systf]');
+  if (systf) { state.ui.sysTf = systf.dataset.systf; return drawSysChart(); }
   const lutf = t.closest('[data-lutf]');
   if (lutf) { state.ui.luTf = lutf.dataset.lutf; return render(); }
   const pin = t.closest('[data-pin]');
@@ -549,6 +732,7 @@ async function boot() {
   if (new URLSearchParams(location.search).has('login_error')) { toast('EVE login did not complete. Please try again.', 'error'); history.replaceState(null, '', '/'); }
   const [sys, me] = await Promise.all([fetch('/data/systems.json').then(r => r.json()), api('/api/me').catch(() => ({ logged_in: false }))]);
   state.SYS = sys.systems; state.REG = sys.regions; state.me = me;
+  routeFromUrl();
   renderWho();
   if (me.logged_in) {
     try { for (const p of await api('/api/pins')) state.pins.set(p.system_id, p.note); } catch { /* ignore */ }
