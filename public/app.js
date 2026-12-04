@@ -1,6 +1,6 @@
 // EVE Kill Tracker: front end. All number crunching happens here in the browser;
 // the Worker only hands over stored hourly/daily snapshots.
-export const APP_VERSION = '2.2.0';
+export const APP_VERSION = '2.2.1';
 const IMG = 'https://images.evetech.net';
 
 // ---------------------------------------------------------------- helpers
@@ -319,9 +319,10 @@ async function viewLeast(v) {
     return;
   }
   const { totals, hours } = await totalsFor(ui.luTf);
+  const lastH = sumHours(lastHours(1)).totals, showH1 = ui.luTf !== '1h';
   const q = ui.luQ.toLowerCase();
   const held = Object.entries(state.sov.systems).filter(([id, a]) => a === alliance && state.SYS[id] && sysSec(id) <= ui.luSec && (f.region === 'all' || String(state.SYS[id][1]) === String(f.region)));
-  const rows = held.map(([id]) => { const s = totals[id] || { npc: 0, peak: 0, active: 0, ship: 0 }; return { id, name: sysName(id), sec: sysSec(id), region: sysRegion(id), ...s, ...tdaRow(id) }; });
+  const rows = held.map(([id]) => { const s = totals[id] || { npc: 0, peak: 0, active: 0, ship: 0 }; return { id, name: sysName(id), sec: sysSec(id), region: sysRegion(id), ...s, h1: lastH[id]?.npc || 0, ...tdaRow(id) }; });
   const shown = sortRows('least', rows.filter(r => match(r.id, q)), 'npc', 1);
   const zero = rows.filter(r => !r.npc).length;
   v.innerHTML = `${head}
@@ -336,8 +337,8 @@ async function viewLeast(v) {
       <span class="dim">Fewest NPC kills first · ${hours ? `${fmt(hours)} hours of data` : ''}</span>
     </div>
     <div class="scroll-x"><table class="data">
-      <thead><tr><th>#</th>${th('least', 'name', 'System')}${th('least', 'sec', 'True-sec', 'num')}${tdaHeads('least')}${th('least', 'region', 'Region')}${th('least', 'npc', 'NPC kills', 'num')}${th('least', 'peak', 'Peak hour', 'num')}${th('least', 'active', 'Hours active', 'num')}${th('least', 'ship', 'Ship kills', 'num')}</tr></thead>
-      <tbody>${shown.map((r, i) => `<tr><td class="dim">${i + 1}</td>${sysCell(r.id)}<td class="num">${secBadge(r.sec)} <small class="dim">${r.sec.toFixed(2)}</small></td>${tdaCells(r.id)}<td class="dim">${esc(r.region)}</td><td class="num"><b class="${r.npc ? '' : 'good'}">${fmt(r.npc)}</b></td><td class="num">${fmt(r.peak)}</td><td class="num dim">${fmt(r.active)}</td><td class="num ${r.ship ? 'warn' : 'dim'}">${r.ship ? fmt(r.ship) : ''}</td></tr>`).join('')}</tbody>
+      <thead><tr><th>#</th>${th('least', 'name', 'System')}${th('least', 'sec', 'True-sec', 'num')}${tdaHeads('least')}${th('least', 'region', 'Region')}${showH1 ? th('least', 'h1', 'Last hour', 'num') : ''}${th('least', 'npc', 'NPC kills', 'num')}${th('least', 'peak', 'Peak hour', 'num')}${th('least', 'active', 'Hours active', 'num')}${th('least', 'ship', 'Ship kills', 'num')}</tr></thead>
+      <tbody>${shown.map((r, i) => `<tr><td class="dim">${i + 1}</td>${sysCell(r.id)}<td class="num">${secBadge(r.sec)} <small class="dim">${r.sec.toFixed(2)}</small></td>${tdaCells(r.id)}<td class="dim">${esc(r.region)}</td>${showH1 ? `<td class="num ${r.h1 ? '' : 'good'}">${fmt(r.h1)}</td>` : ''}<td class="num"><b class="${r.npc ? '' : 'good'}">${fmt(r.npc)}</b></td><td class="num">${fmt(r.peak)}</td><td class="num dim">${fmt(r.active)}</td><td class="num ${r.ship ? 'warn' : 'dim'}">${r.ship ? fmt(r.ship) : ''}</td></tr>`).join('')}</tbody>
     </table></div>`;
 }
 
