@@ -1,6 +1,6 @@
 // EVE Kill Tracker: front end. All number crunching happens here in the browser;
 // the Worker only hands over stored hourly/daily snapshots.
-export const APP_VERSION = '2.2.1';
+export const APP_VERSION = '2.2.2';
 const IMG = 'https://images.evetech.net';
 
 // ---------------------------------------------------------------- helpers
@@ -252,8 +252,9 @@ async function viewReports(v) {
   const tf = state.ui.rTf;
   v.innerHTML = '<div class="empty">Loading…</div>';
   const { totals, hours, days } = await totalsFor(tf);
+  const lastH = sumHours(lastHours(1)).totals;
   const q = state.ui.rQ.toLowerCase();
-  const rows = Object.entries(totals).filter(([id]) => inScope(id)).map(([id, s]) => ({ id, name: sysName(id), sec: sysSec(id), region: sysRegion(id), ...s, avg: s.active ? s.npc / s.active : 0, ...tdaRow(id) }));
+  const rows = Object.entries(totals).filter(([id]) => inScope(id)).map(([id, s]) => ({ id, name: sysName(id), sec: sysSec(id), region: sysRegion(id), ...s, avg: s.active ? s.npc / s.active : 0, h1: lastH[id]?.npc || 0, ...tdaRow(id) }));
   const total = rows.reduce((n, r) => n + r.npc, 0);
   const active = rows.filter(r => r.npc > 0);
   const top = [...active].sort((a, b) => b.npc - a.npc)[0];
@@ -282,8 +283,8 @@ async function viewReports(v) {
       <span class="dim">${fmt(shown.length)} systems · click a column to sort</span>
     </div>
     <div class="scroll-x"><table class="data">
-      <thead><tr><th>#</th>${th('rep', 'name', 'System')}${th('rep', 'sec', 'Sec', 'num')}${tdaHeads('rep')}${th('rep', 'region', 'Region')}<th>Sovereignty</th>${th('rep', 'npc', 'NPC kills', 'num')}${th('rep', 'peak', 'Peak hour', 'num')}${th('rep', 'active', 'Hours active', 'num')}${th('rep', 'avg', 'Avg / active hour', 'num')}${th('rep', 'ship', 'Ship kills', 'num')}</tr></thead>
-      <tbody>${shown.slice(0, 300).map((r, i) => `<tr><td class="dim">${i + 1}</td>${sysCell(r.id)}<td class="num">${secBadge(r.sec)}</td>${tdaCells(r.id)}<td class="dim">${esc(r.region)}</td>${sovCell(r.id)}<td class="num"><b>${fmt(r.npc)}</b></td><td class="num">${fmt(r.peak)}</td><td class="num dim">${fmt(r.active)}</td><td class="num">${fmt1(r.avg)}</td><td class="num ${r.ship ? 'warn' : 'dim'}">${r.ship ? fmt(r.ship) : ''}</td></tr>`).join('')}</tbody>
+      <thead><tr><th>#</th>${th('rep', 'name', 'System')}${th('rep', 'sec', 'Sec', 'num')}${tdaHeads('rep')}${th('rep', 'region', 'Region')}<th>Sovereignty</th>${th('rep', 'h1', 'Last hour', 'num')}${th('rep', 'npc', 'NPC kills', 'num')}${th('rep', 'peak', 'Peak hour', 'num')}${th('rep', 'active', 'Hours active', 'num')}${th('rep', 'avg', 'Avg / active hour', 'num')}${th('rep', 'ship', 'Ship kills', 'num')}</tr></thead>
+      <tbody>${shown.slice(0, 300).map((r, i) => `<tr><td class="dim">${i + 1}</td>${sysCell(r.id)}<td class="num">${secBadge(r.sec)}</td>${tdaCells(r.id)}<td class="dim">${esc(r.region)}</td>${sovCell(r.id)}<td class="num ${r.h1 ? '' : 'good'}">${fmt(r.h1)}</td><td class="num"><b>${fmt(r.npc)}</b></td><td class="num">${fmt(r.peak)}</td><td class="num dim">${fmt(r.active)}</td><td class="num">${fmt1(r.avg)}</td><td class="num ${r.ship ? 'warn' : 'dim'}">${r.ship ? fmt(r.ship) : ''}</td></tr>`).join('')}</tbody>
     </table></div>
     ${shown.length > 300 ? '<p class="hint">Showing the top 300. Use search or filters to narrow down, or export everything from Data &amp; export.</p>' : ''}`;
 
